@@ -40,6 +40,16 @@ jobs:
           git submodule update --init --recursive --depth 1 --jobs 8 \
             || git submodule update --init --recursive --jobs 8
 
+      - name: Allow expired fake provisioning profiles
+        run: |
+          # Telegram's fake-codesigning profiles expired on 2026-10-30, and
+          # rules_apple refuses expired profiles. The IPA is re-signed on install
+          # (ESign/Sideloadly), so skip only that date check.
+          f=build-system/bazel-rules/rules_apple/tools/plisttool/plisttool.py
+          grep -q "if expire and expire < datetime.datetime.now():" "$f"
+          sed -i '' 's/if expire and expire < datetime.datetime.now():/if False and expire and expire < datetime.datetime.now():/' "$f"
+          grep -n "if False and expire" "$f"
+
       - name: Bazel checksum for this CPU
         run: |
           # versions.json pins the darwin-arm64 Bazel hash; on Intel runners
