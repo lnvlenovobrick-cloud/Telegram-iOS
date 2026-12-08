@@ -1,0 +1,109 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: "CFBundleVersion"
+        required: true
+        default: "100001"
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Runner info
+        run: |
+          sw_vers
+          df -h /
+          ls -d /Applications/Xcode*.app || true
+
+      - name: Select Xcode
+        run: |
+          python3 - <<'EOF'
+          import json, os, re, subprocess, glob
+          want = json.load(open("versions.json"))["xcode"]
+          exact = f"/Applications/Xcode_{want}.app"
+          override = ""
+          if os.path.isdir(exact):
+              path = exact
+          else:
+              def ver(p):
+                  m = re.search(r"Xcode_([\d.]+)\.app", p)
+                  return tuple(int(x) for x in m.group(1).split(".")) if m else ()
+              cands = [p for p in glob.glob("/Applications/Xcode_*.app") if ver(p)]
+              if not cands:
+                  raise SystemExit("no Xcode on runner")
+              path = max(cands, key=ver)
+              override = "--overrideXcodeVersion"
+              print(f"::warning::Xcode {want} not on runner, using {path} with --overrideXcodeVersion")
+          subprocess.run(["sudo", "xcode-select", "-s", path], check=True)
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"XCODE_OVERRIDE={override}\n")
+          EOF
+          xcodebuild -version
+
+      - name: Generate configuration
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          python3 -I scripts/make_config.py \
+            --template build-system/template_minimal_development_configuration.json \
+            --codesigning-dir build-system/fake-codesigning \
+            --out "$RUNNER_TEMP/tg-config.json"
+
+      - name: Point client at own server
+        env:
+          SERVER_IP: ${{ secrets.SERVER_IP }}
+          SERVER_PORT: ${{ vars.SERVER_PORT }}
+          SERVER_RSA_PUB: ${{ secrets.SERVER_RSA_PUB }}
+        run: |
+          printf '%s\n' "$SERVER_RSA_PUB" > "$RUNNER_TEMP/server_rsa.pub"
+          python3 -I scripts/patch_server.py \
+            --repo . \
+            --host "$SERVER_IP" \
+            --port "${SERVER_PORT:-2398}" \
+            --rsa-pem "$RUNNER_TEMP/server_rsa.pub"
+          git --no-pager diff --stat
+
+      - name: Restore Bazel cache
+        uses: actions/cache@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-${{ runner.os }}-${{ hashFiles('versions.json') }}-${{ github.sha }}
+          restore-keys: |
+            bazel-${{ runner.os }}-${{ hashFiles('versions.json') }}-
+
+      - name: Build
+        run: |
+          python3 build-system/Make/Make.py \
+            --cacheDir="$HOME/telegram-bazel-cache" \
+            $XCODE_OVERRIDE \
+            build \
+            --configurationPath="$RUNNER_TEMP/tg-config.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --buildNumber="${{ inputs.build_number }}" \
+            --configuration=release_arm64
+
+      - name: Collect IPA
+        run: |
+          mkdir -p dist
+          find -L bazel-bin -maxdepth 4 -name '*.ipa' -print -exec cp {} dist/ \;
+          ls -la dist
+          test -n "$(ls dist/*.ipa 2>/dev/null)" || { echo "no IPA produced"; exit 1; }
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipa-${{ inputs.build_number }}
+          path: dist/*.ipa
+          retention-days: 7
