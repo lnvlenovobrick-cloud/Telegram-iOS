@@ -14,11 +14,19 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout with submodules
+      - name: Checkout
         uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
+
+      - name: Fetch submodules from upstream
+        run: |
+          # tgcalls uses a relative URL (../tgcalls.git), which in a fork points
+          # at <your-account>/tgcalls; send it to the upstream repository instead.
+          git config --file .gitmodules submodule.submodules/TgVoipWebrtc/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 --jobs 8 \
+            || git submodule update --init --recursive --jobs 8
 
       - name: Runner info
         run: |
