@@ -7,6 +7,10 @@ on:
         description: "CFBundleVersion"
         required: true
         default: "100001"
+      tg_ref:
+        description: "Telegram-iOS commit (default 12.9.3, needs Xcode 26.2)"
+        required: true
+        default: "0cd2d910add71b092f0aaac4f8336f594a0f39e9"
 
 jobs:
   build:
@@ -14,19 +18,46 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout
+      - name: Checkout Telegram-iOS source
         uses: actions/checkout@v4
         with:
+          repository: TelegramMessenger/Telegram-iOS
+          ref: ${{ inputs.tg_ref }}
           fetch-depth: 1
 
-      - name: Fetch submodules from upstream
+      - name: Checkout CI scripts
+        uses: actions/checkout@v4
+        with:
+          path: ci
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: scripts
+
+      - name: Fetch submodules
         run: |
-          # tgcalls uses a relative URL (../tgcalls.git), which in a fork points
-          # at <your-account>/tgcalls; send it to the upstream repository instead.
           git config --file .gitmodules submodule.submodules/TgVoipWebrtc/tgcalls.url https://github.com/TelegramMessenger/tgcalls.git
           git submodule sync --recursive
           git submodule update --init --recursive --depth 1 --jobs 8 \
             || git submodule update --init --recursive --jobs 8
+
+      - name: Bazel checksum for this CPU
+        run: |
+          # versions.json pins the darwin-arm64 Bazel hash; on Intel runners
+          # use the official darwin-x86_64 hash of the same Bazel version.
+          if [ "$(uname -m)" != "arm64" ]; then
+            ver=$(python3 -c 'import json;print(json.load(open("versions.json"))["bazel"].split(":")[0])')
+            sha=$(curl -fsSL "https://github.com/bazelbuild/bazel/releases/download/$ver/bazel-$ver-darwin-x86_64.sha256" | awk '{print $1}')
+            [ ${#sha} -eq 64 ] || { echo "no x86_64 checksum for bazel $ver"; exit 1; }
+            python3 - "$ver" "$sha" <<'EOF'
+          import json, sys
+          p = "versions.json"
+          d = json.load(open(p))
+          d["bazel"] = f"{sys.argv[1]}:{sys.argv[2]}"
+          with open(p, "w") as f:
+              json.dump(d, f, indent=4)
+          EOF
+            echo "bazel $ver x86_64 sha256 $sha"
+          fi
 
       - name: Runner info
         run: |
@@ -64,7 +95,7 @@ jobs:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: |
-          python3 -I scripts/make_config.py \
+          python3 -I ci/scripts/make_config.py \
             --template build-system/template_minimal_development_configuration.json \
             --codesigning-dir build-system/fake-codesigning \
             --out "$RUNNER_TEMP/tg-config.json"
@@ -76,7 +107,7 @@ jobs:
           SERVER_RSA_PUB: ${{ secrets.SERVER_RSA_PUB }}
         run: |
           printf '%s\n' "$SERVER_RSA_PUB" > "$RUNNER_TEMP/server_rsa.pub"
-          python3 -I scripts/patch_server.py \
+          python3 -I ci/scripts/patch_server.py \
             --repo . \
             --host "$SERVER_IP" \
             --port "${SERVER_PORT:-2398}" \
