@@ -99,6 +99,11 @@ jobs:
               f.write(f"XCODE_OVERRIDE={override}\n")
           EOF
           xcodebuild -version
+          # Xcode 26 ships the Metal compiler as a separate download; some
+          # runner images lack it ("missing Metal Toolchain").
+          xcrun -f metal >/dev/null 2>&1 && xcrun metal --version >/dev/null 2>&1 \
+            || sudo xcodebuild -downloadComponent MetalToolchain
+          xcrun metal --version
 
       - name: Generate configuration
         env:
