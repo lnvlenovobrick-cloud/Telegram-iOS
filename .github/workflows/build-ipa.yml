@@ -129,6 +129,26 @@ jobs:
             --rsa-pem "$RUNNER_TEMP/server_rsa.pub"
           git --no-pager diff --stat
 
+      - name: Start without App Group (re-signed installs)
+        run: |
+          # ESign/Sideloadly re-signing usually drops the App Group entitlement;
+          # stock Telegram then stops before its window is shown (black screen,
+          # hidden "Error 2"). Fall back to the app's own sandbox instead.
+          python3 - <<'EOF'
+          p = "submodules/TelegramUI/Sources/AppDelegate.swift"
+          s = open(p).read()
+          old = "let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)"
+          assert s.count(old) == 1, "AppDelegate anchor not found"
+          new = ("let maybeAppGroupUrl: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) ?? { () -> URL in\n"
+                 "            let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent(\"telegram-data\", isDirectory: true)\n"
+                 "            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)\n"
+                 "            return url\n"
+                 "        }()")
+          open(p, "w").write(s.replace(old, new))
+          print("AppDelegate: App Group fallback added")
+          EOF
+          grep -n "telegram-data" submodules/TelegramUI/Sources/AppDelegate.swift
+
       - name: Import fake signing identity
         run: |
           # rules_apple signs with the identity named in the fake profiles;
